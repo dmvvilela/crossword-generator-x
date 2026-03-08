@@ -31,7 +31,11 @@
     "word-puzzle",
     "grid"
   ],
-  "author": "",
+  "author": "dmvvilela",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/dmvvilela/crossword-generator-x.git"
+  },
   "license": "MIT",
   "devDependencies": {
     "crossword-generator": "^1.0.1",
