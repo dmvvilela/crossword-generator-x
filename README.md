@@ -1,6 +1,12 @@
-# Hybrid Crossword Generator
+# crossword-generator-x
 
 A crossword layout generator that combines two complementary algorithms — greedy scored placement and recursive backtracking — to maximize the number of words placed in a valid crossword grid.
+
+## Install
+
+```bash
+npm install crossword-generator-x
+```
 
 ## Why?
 
@@ -58,8 +64,8 @@ After placement, any word with zero intersections is removed to prevent disconne
 
 ## Usage
 
-```js
-const { generateLayout } = require("./crossword-generator");
+```ts
+import { generateLayout } from "crossword-generator-x";
 
 const result = generateLayout([
   { answer: "HELLO", clue: "A greeting" },
@@ -70,9 +76,15 @@ const result = generateLayout([
 ]);
 ```
 
-### Options
+Also works with CommonJS:
 
 ```js
+const { generateLayout } = require("crossword-generator-x");
+```
+
+### Options
+
+```ts
 generateLayout(words, {
   maxAttempts: 50,                  // retry attempts with shuffled word order
   timeoutMs: 10000,                 // max total time in ms
@@ -83,17 +95,17 @@ generateLayout(words, {
 
 ### Output
 
-```js
+```ts
 {
   table: [['H','E','L','L','O'], ...],  // 2D character grid ("-" = empty)
   result: [                              // word objects
     {
       answer: "HELLO",
       clue: "A greeting",
-      startx: 1,          // 1-indexed column
-      starty: 3,          // 1-indexed row
+      startx: 1,            // 1-indexed column
+      starty: 3,            // 1-indexed row
       orientation: "across", // "across", "down", or "none" (unplaced)
-      position: 1,         // clue number
+      position: 1,           // clue number
     },
     // ...
   ],
@@ -102,6 +114,20 @@ generateLayout(words, {
   table_string: "..WORLD\n..D...O...",  // flat string representation
   unplaced: 0,                           // count of words that couldn't be placed
 }
+```
+
+### Types
+
+All types are exported:
+
+```ts
+import type {
+  WordInput,
+  WordResult,
+  LayoutOptions,
+  LayoutResult,
+  Orientation,
+} from "crossword-generator-x";
 ```
 
 ## License

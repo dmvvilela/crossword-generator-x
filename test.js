@@ -1,5 +1,6 @@
-const { generateLayout } = require("./crossword-generator");
+const { generateLayout } = require("./dist/index.js");
 const clg = require("crossword-layout-generator");
+const { generateCrossword } = require("crossword-generator");
 
 // Test cases — including tricky ones where one algorithm typically fails
 
@@ -50,7 +51,7 @@ const testCases = [
 ];
 
 console.log("=".repeat(70));
-console.log("CROSSWORD GENERATOR COMPARISON");
+console.log("CROSSWORD GENERATOR COMPARISON (3-way)");
 console.log("=".repeat(70));
 
 for (const tc of testCases) {
@@ -58,29 +59,45 @@ for (const tc of testCases) {
   console.log(`TEST: ${tc.name} (${tc.words.length} words)`);
   console.log(`${"─".repeat(70)}`);
 
-  // --- Original crossword-layout-generator ---
+  // --- crossword-layout-generator (greedy scored) ---
   const clgWords = tc.words.map((w) => ({ ...w }));
   const t0 = performance.now();
   const clgResult = clg.generateLayout(clgWords);
   const clgTime = (performance.now() - t0).toFixed(1);
   const clgPlaced = clgResult.result.filter((w) => w.orientation !== "none").length;
-  const clgUnplaced = clgResult.result.length - clgPlaced;
 
-  console.log(`\n  crossword-layout-generator:`);
-  console.log(`    Placed: ${clgPlaced}/${clgResult.result.length} | Unplaced: ${clgUnplaced} | Time: ${clgTime}ms`);
-  console.log(`    Grid: ${clgResult.rows}x${clgResult.cols}`);
+  console.log(`\n  crossword-layout-generator (greedy scored):`);
+  console.log(`    Placed: ${clgPlaced}/${clgResult.result.length} | Time: ${clgTime}ms | Grid: ${clgResult.rows}x${clgResult.cols}`);
 
-  // --- Hybrid generator ---
-  const hybridWords = tc.words.map((w) => ({ ...w }));
+  // --- crossword-generator (monte carlo) ---
+  const cgWords = tc.words.map((w) => w.answer);
   const t1 = performance.now();
-  const hybridResult = generateLayout(hybridWords, { maxAttempts: 50, timeoutMs: 5000 });
-  const hybridTime = (performance.now() - t1).toFixed(1);
-  const hybridPlaced = hybridResult.result.filter((w) => w.orientation !== "none").length;
-  const hybridUnplaced = hybridResult.result.length - hybridPlaced;
+  let cgPlaced = 0;
+  let cgTotal = tc.words.length;
+  let cgTime = "0";
+  let cgGrid = "?x?";
+  try {
+    const cgResult = generateCrossword(cgWords, { maxAttempts: 1000 });
+    cgTime = (performance.now() - t1).toFixed(1);
+    cgPlaced = cgResult.placedWords ? cgResult.placedWords.length : 0;
+    cgGrid = `${cgResult.grid?.length || "?"}x${cgResult.grid?.[0]?.length || "?"}`;
+  } catch (e) {
+    cgTime = (performance.now() - t1).toFixed(1);
+    cgPlaced = 0;
+  }
 
-  console.log(`\n  hybrid generator:`);
-  console.log(`    Placed: ${hybridPlaced}/${hybridResult.result.length} | Unplaced: ${hybridUnplaced} | Time: ${hybridTime}ms`);
-  console.log(`    Grid: ${hybridResult.rows}x${hybridResult.cols}`);
+  console.log(`\n  crossword-generator (monte carlo 1000x):`);
+  console.log(`    Placed: ${cgPlaced}/${cgTotal} | Time: ${cgTime}ms | Grid: ${cgGrid}`);
+
+  // --- Our hybrid ---
+  const hybridWords = tc.words.map((w) => ({ ...w }));
+  const t2 = performance.now();
+  const hybridResult = generateLayout(hybridWords, { maxAttempts: 50, timeoutMs: 5000 });
+  const hybridTime = (performance.now() - t2).toFixed(1);
+  const hybridPlaced = hybridResult.result.filter((w) => w.orientation !== "none").length;
+
+  console.log(`\n  hybrid (greedy + backtracking, 50x):`);
+  console.log(`    Placed: ${hybridPlaced}/${hybridResult.result.length} | Time: ${hybridTime}ms | Grid: ${hybridResult.rows}x${hybridResult.cols}`);
 
   // Show the hybrid grid
   if (hybridResult.table.length > 0) {
@@ -90,15 +107,17 @@ for (const tc of testCases) {
     }
   }
 
-  // Winner
-  if (hybridUnplaced < clgUnplaced) {
-    console.log(`\n  ✓ Hybrid placed ${clgUnplaced - hybridUnplaced} more word(s)`);
-  } else if (hybridUnplaced === clgUnplaced && hybridUnplaced === 0) {
-    console.log(`\n  ✓ Both placed all words`);
-  } else if (hybridUnplaced === clgUnplaced) {
-    console.log(`\n  = Tie (both left ${hybridUnplaced} unplaced)`);
+  // Determine winner
+  const scores = [
+    { name: "crossword-layout-generator", placed: clgPlaced },
+    { name: "crossword-generator", placed: cgPlaced },
+    { name: "hybrid", placed: hybridPlaced },
+  ].sort((a, b) => b.placed - a.placed);
+
+  if (scores[0].placed === scores[1].placed && scores[1].placed === scores[2].placed) {
+    console.log(`\n  = All three placed ${scores[0].placed} words`);
   } else {
-    console.log(`\n  ✗ Original was better by ${hybridUnplaced - clgUnplaced} word(s)`);
+    console.log(`\n  Winner: ${scores[0].name} (${scores[0].placed}/${tc.words.length})`);
   }
 }
 

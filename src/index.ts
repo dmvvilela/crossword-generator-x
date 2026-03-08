@@ -2,18 +2,63 @@
 // Combines greedy scored placement with backtracking fallback
 // MIT License
 
-/**
- * Generate a crossword layout from a list of words.
- *
- * @param {Array<{answer: string, clue?: string}>} wordsInput
- * @param {object} [opts]
- * @param {number} [opts.maxAttempts=50]       - retry attempts with shuffled order
- * @param {number} [opts.timeoutMs=10000]      - max time before returning best result
- * @param {number[]} [opts.weights]            - [connections, centrality, balance, length]
- * @param {number} [opts.gridFactor=3]         - grid size = longestWord * factor
- * @returns {{table: string[][], result: Array, rows: number, cols: number, table_string: string, unplaced: number}}
- */
-function generateLayout(wordsInput, opts = {}) {
+export type Orientation = "across" | "down" | "none";
+
+export interface WordInput {
+  answer: string;
+  clue?: string;
+}
+
+export interface WordResult {
+  answer: string;
+  clue: string;
+  startx?: number;
+  starty?: number;
+  orientation: Orientation;
+  position?: number;
+}
+
+export interface LayoutOptions {
+  maxAttempts?: number;
+  timeoutMs?: number;
+  weights?: [number, number, number, number];
+  gridFactor?: number;
+}
+
+export interface LayoutResult {
+  table: string[][];
+  result: WordResult[];
+  rows: number;
+  cols: number;
+  table_string: string;
+  unplaced: number;
+}
+
+interface Placement {
+  score: number;
+  wordIndex: number;
+  row: number;
+  col: number;
+  orientation: "across" | "down";
+}
+
+interface BacktrackPosition {
+  row: number;
+  col: number;
+  orientation: "across" | "down";
+  _savedCells?: { r: number; c: number; val: string }[];
+}
+
+type Grid = string[][];
+
+// ---------------------------------------------------------------------------
+// Main entry point
+// ---------------------------------------------------------------------------
+
+export function generateLayout(
+  wordsInput: WordInput[],
+  opts: LayoutOptions = {}
+): LayoutResult {
   const {
     maxAttempts = 50,
     timeoutMs = 10000,
@@ -21,7 +66,6 @@ function generateLayout(wordsInput, opts = {}) {
     gridFactor = 3,
   } = opts;
 
-  // Normalize input
   const wordsTemplate = wordsInput
     .filter((w) => w.answer && w.answer.length > 1)
     .map((w) => ({
@@ -30,85 +74,73 @@ function generateLayout(wordsInput, opts = {}) {
     }));
 
   if (wordsTemplate.length === 0) {
-    return {
-      table: [],
-      result: [],
-      rows: 0,
-      cols: 0,
-      table_string: "",
-      unplaced: 0,
-    };
+    return { table: [], result: [], rows: 0, cols: 0, table_string: "", unplaced: 0 };
   }
 
-  let bestLayout = null;
+  let bestLayout: LayoutResult | null = null;
   let bestUnplaced = Infinity;
   const startTime = Date.now();
 
   for (let attempt = 0; attempt < maxAttempts; attempt++) {
     if (Date.now() - startTime > timeoutMs) break;
 
-    // Deep copy so each attempt starts fresh
-    const words = wordsTemplate.map((w) => ({ ...w }));
+    const words: WordResult[] = wordsTemplate.map((w) => ({
+      ...w,
+      orientation: "none" as Orientation,
+    }));
 
-    // Shuffle word order for variety across attempts (attempt 0 = original order)
     if (attempt > 0) shuffle(words);
 
     const longestWord = Math.max(...words.map((w) => w.answer.length));
     const gridSize = longestWord * gridFactor;
     const table = initTable(gridSize, gridSize);
 
-    // Phase 1: Greedy scored placement
     greedyPlace(table, gridSize, gridSize, words, weights);
 
-    // Phase 2: Backtracking pass for any unplaced words
-    const unplacedWords = words.filter((w) => w.orientation === "none");
-    if (unplacedWords.length > 0) {
+    const hasUnplaced = words.some((w) => w.orientation === "none");
+    if (hasUnplaced) {
       backtrackPlace(table, gridSize, gridSize, words);
     }
 
-    // Clean up
     removeIsolatedWords(table, words);
     const layout = trimAndFinalize(table, words);
 
-    const unplaced = layout.result.filter(
-      (w) => w.orientation === "none"
-    ).length;
+    const unplaced = layout.result.filter((w) => w.orientation === "none").length;
 
     if (unplaced < bestUnplaced) {
       bestUnplaced = unplaced;
       bestLayout = layout;
-      if (unplaced === 0) break; // Perfect — all words placed
+      if (unplaced === 0) break;
     }
   }
 
-  bestLayout.unplaced = bestUnplaced;
-  bestLayout.table_string = tableToString(bestLayout.table);
-  return bestLayout;
+  bestLayout!.unplaced = bestUnplaced;
+  bestLayout!.table_string = tableToString(bestLayout!.table);
+  return bestLayout!;
 }
 
 // ---------------------------------------------------------------------------
-// Greedy placement (from crossword-layout-generator approach)
+// Greedy placement
 // ---------------------------------------------------------------------------
 
-function greedyPlace(table, rows, cols, words, weights) {
+function greedyPlace(
+  table: Grid,
+  rows: number,
+  cols: number,
+  words: WordResult[],
+  weights: [number, number, number, number]
+): void {
   let verticalCount = 0;
   let totalCount = 0;
 
   for (let round = 0; round < words.length; round++) {
-    let best = null;
+    let best: Placement | null = null;
 
     for (let i = 0; i < words.length; i++) {
-      if (words[i].startx != null) continue; // already placed
+      if (words[i].startx != null) continue;
 
       const candidate = findBestPosition(
-        table,
-        rows,
-        cols,
-        words[i].answer,
-        i,
-        weights,
-        verticalCount,
-        totalCount
+        table, rows, cols, words[i].answer, i, weights, verticalCount, totalCount
       );
 
       if (candidate && (!best || candidate.score > best.score)) {
@@ -123,25 +155,23 @@ function greedyPlace(table, rows, cols, words, weights) {
     totalCount++;
   }
 
-  // Mark remaining as unplaced
   for (const w of words) {
     if (w.startx == null) w.orientation = "none";
   }
 }
 
 function findBestPosition(
-  table,
-  rows,
-  cols,
-  word,
-  wordIndex,
-  weights,
-  verticalCount,
-  totalCount
-) {
-  let best = null;
+  table: Grid,
+  rows: number,
+  cols: number,
+  word: string,
+  wordIndex: number,
+  weights: [number, number, number, number],
+  verticalCount: number,
+  totalCount: number
+): Placement | null {
+  let best: Placement | null = null;
 
-  // Try both orientations
   for (let orientation = 0; orientation <= 1; orientation++) {
     const isVertical = orientation === 1;
     const maxI = isVertical ? rows - word.length + 1 : rows;
@@ -149,21 +179,12 @@ function findBestPosition(
 
     for (let i = 0; i < maxI; i++) {
       for (let j = 0; j < maxJ; j++) {
-        const result = evaluatePosition(
-          table,
-          rows,
-          cols,
-          word,
-          i,
-          j,
-          isVertical,
-          weights,
-          verticalCount,
-          totalCount
+        const score = evaluatePosition(
+          table, rows, cols, word, i, j, isVertical, weights, verticalCount, totalCount
         );
-        if (result && (!best || result.score > best.score)) {
+        if (score !== null && (!best || score > best.score)) {
           best = {
-            score: result.score,
+            score,
             wordIndex,
             row: i,
             col: j,
@@ -178,17 +199,17 @@ function findBestPosition(
 }
 
 function evaluatePosition(
-  table,
-  rows,
-  cols,
-  word,
-  startRow,
-  startCol,
-  isVertical,
-  weights,
-  verticalCount,
-  totalCount
-) {
+  table: Grid,
+  rows: number,
+  cols: number,
+  word: string,
+  startRow: number,
+  startCol: number,
+  isVertical: boolean,
+  weights: [number, number, number, number],
+  verticalCount: number,
+  totalCount: number
+): number | null {
   let connections = 0;
   let atleastOneEmpty = false;
   let prevWasConnection = false;
@@ -199,10 +220,8 @@ function evaluatePosition(
     const char = word.charAt(k);
     const cell = table[r][c];
 
-    // Character conflict
     if (cell !== "-" && cell !== char) return null;
 
-    // Adjacency conflict (no parallel neighbors for empty cells)
     if (cell === "-") {
       if (!isVertical) {
         if (r + 1 < rows && table[r + 1][c] !== "-") return null;
@@ -214,8 +233,7 @@ function evaluatePosition(
       prevWasConnection = false;
       atleastOneEmpty = true;
     } else {
-      // Cell matches — it's a connection
-      if (prevWasConnection) return null; // No two consecutive shared cells
+      if (prevWasConnection) return null;
       prevWasConnection = true;
       connections++;
     }
@@ -223,63 +241,55 @@ function evaluatePosition(
 
   if (!atleastOneEmpty) return null;
 
-  // Bookend checks: cells immediately before/after the word must be empty
+  // Bookend checks
   if (isVertical) {
     if (startRow - 1 >= 0 && table[startRow - 1][startCol] !== "-") return null;
-    if (
-      startRow + word.length < rows &&
-      table[startRow + word.length][startCol] !== "-"
-    )
+    if (startRow + word.length < rows && table[startRow + word.length][startCol] !== "-")
       return null;
   } else {
     if (startCol - 1 >= 0 && table[startRow][startCol - 1] !== "-") return null;
-    if (
-      startCol + word.length < cols &&
-      table[startRow][startCol + word.length] !== "-"
-    )
+    if (startCol + word.length < cols && table[startRow][startCol + word.length] !== "-")
       return null;
   }
 
-  // Compute score
   const midR = isVertical ? startRow + word.length / 2 : startRow;
   const midC = isVertical ? startCol : startCol + word.length / 2;
 
-  const score1 = connections / (word.length / 2); // connections
+  const score1 = connections / (word.length / 2);
   const score2 =
-    1 -
-    (Math.abs(midR - rows / 2) + Math.abs(midC - cols / 2)) /
-      (rows / 2 + cols / 2); // centrality
+    1 - (Math.abs(midR - rows / 2) + Math.abs(midC - cols / 2)) / (rows / 2 + cols / 2);
   const score3 =
     verticalCount > totalCount / 2
-      ? isVertical
-        ? 0
-        : 1
+      ? isVertical ? 0 : 1
       : verticalCount < totalCount / 2
-        ? isVertical
-          ? 1
-          : 0
-        : 0.5; // balance
-  const score4 = word.length / rows; // word length bonus
+        ? isVertical ? 1 : 0
+        : 0.5;
+  const score4 = word.length / rows;
 
-  const score = weightedAverage(weights, [score1, score2, score3, score4]);
-  return { score };
+  return weightedAverage(weights, [score1, score2, score3, score4]);
 }
 
 // ---------------------------------------------------------------------------
-// Backtracking pass (from cwg approach) — tries to place remaining words
+// Backtracking pass
 // ---------------------------------------------------------------------------
 
-function backtrackPlace(table, rows, cols, words) {
-  const unplacedIndices = [];
+function backtrackPlace(table: Grid, rows: number, cols: number, words: WordResult[]): void {
+  const unplacedIndices: number[] = [];
   for (let i = 0; i < words.length; i++) {
     if (words[i].orientation === "none") unplacedIndices.push(i);
   }
 
-  // Build letter map from currently placed words
   backtrackRecursive(table, rows, cols, words, unplacedIndices, 0);
 }
 
-function backtrackRecursive(table, rows, cols, words, unplacedIndices, depth) {
+function backtrackRecursive(
+  table: Grid,
+  rows: number,
+  cols: number,
+  words: WordResult[],
+  unplacedIndices: number[],
+  depth: number
+): boolean {
   if (depth >= unplacedIndices.length) return true;
 
   const wordIdx = unplacedIndices[depth];
@@ -288,15 +298,12 @@ function backtrackRecursive(table, rows, cols, words, unplacedIndices, depth) {
   shuffle(positions);
 
   for (const pos of positions) {
-    // Place
     applyPlacement(table, words, wordIdx, pos);
 
-    // Recurse
     if (backtrackRecursive(table, rows, cols, words, unplacedIndices, depth + 1)) {
       return true;
     }
 
-    // Undo
     restoreRegion(table, pos);
     words[wordIdx].startx = undefined;
     words[wordIdx].starty = undefined;
@@ -306,8 +313,13 @@ function backtrackRecursive(table, rows, cols, words, unplacedIndices, depth) {
   return false;
 }
 
-function findAllValidPositions(table, rows, cols, word) {
-  const positions = [];
+function findAllValidPositions(
+  table: Grid,
+  rows: number,
+  cols: number,
+  word: string
+): BacktrackPosition[] {
+  const positions: BacktrackPosition[] = [];
 
   for (let orientation = 0; orientation <= 1; orientation++) {
     const isVertical = orientation === 1;
@@ -330,7 +342,15 @@ function findAllValidPositions(table, rows, cols, word) {
   return positions;
 }
 
-function isValidPlacement(table, rows, cols, word, startRow, startCol, isVertical) {
+function isValidPlacement(
+  table: Grid,
+  rows: number,
+  cols: number,
+  word: string,
+  startRow: number,
+  startCol: number,
+  isVertical: boolean
+): boolean {
   let atleastOneEmpty = false;
   let prevWasConnection = false;
   let hasConnection = false;
@@ -361,24 +381,15 @@ function isValidPlacement(table, rows, cols, word, startRow, startCol, isVertica
   }
 
   if (!atleastOneEmpty) return false;
-
-  // During backtracking, we require at least one connection to existing words
   if (!hasConnection) return false;
 
-  // Bookend checks
   if (isVertical) {
     if (startRow - 1 >= 0 && table[startRow - 1][startCol] !== "-") return false;
-    if (
-      startRow + word.length < rows &&
-      table[startRow + word.length][startCol] !== "-"
-    )
+    if (startRow + word.length < rows && table[startRow + word.length][startCol] !== "-")
       return false;
   } else {
     if (startCol - 1 >= 0 && table[startRow][startCol - 1] !== "-") return false;
-    if (
-      startCol + word.length < cols &&
-      table[startRow][startCol + word.length] !== "-"
-    )
+    if (startCol + word.length < cols && table[startRow][startCol + word.length] !== "-")
       return false;
   }
 
@@ -389,10 +400,15 @@ function isValidPlacement(table, rows, cols, word, startRow, startCol, isVertica
 // Grid state save/restore for backtracking
 // ---------------------------------------------------------------------------
 
-function applyPlacement(table, words, wordIdx, pos) {
+function applyPlacement(
+  table: Grid,
+  words: WordResult[],
+  wordIdx: number,
+  pos: BacktrackPosition
+): void {
   const word = words[wordIdx].answer;
   const isVertical = pos.orientation === "down";
-  const savedCells = [];
+  const savedCells: { r: number; c: number; val: string }[] = [];
 
   for (let k = 0; k < word.length; k++) {
     const r = isVertical ? pos.row + k : pos.row;
@@ -404,12 +420,10 @@ function applyPlacement(table, words, wordIdx, pos) {
   words[wordIdx].startx = pos.col + 1;
   words[wordIdx].starty = pos.row + 1;
   words[wordIdx].orientation = pos.orientation;
-
-  // Stash saved cells on the pos object for restoring
   pos._savedCells = savedCells;
 }
 
-function restoreRegion(table, pos) {
+function restoreRegion(table: Grid, pos: BacktrackPosition): void {
   if (pos._savedCells) {
     for (const cell of pos._savedCells) {
       table[cell.r][cell.c] = cell.val;
@@ -421,45 +435,42 @@ function restoreRegion(table, pos) {
 // Post-processing
 // ---------------------------------------------------------------------------
 
-function removeIsolatedWords(table, words) {
+function removeIsolatedWords(table: Grid, words: WordResult[]): void {
   const rows = table.length;
   const cols = table[0].length;
-
-  // Count intersections per word
-  const hitMap = initTable(rows, cols);
+  const hitMap: (string | number)[][] = initTable(rows, cols);
 
   for (const word of words) {
     if (word.orientation === "none" || word.startx == null) continue;
     const isVertical = word.orientation === "down";
-    const sr = word.starty - 1;
+    const sr = word.starty! - 1;
     const sc = word.startx - 1;
 
     for (let k = 0; k < word.answer.length; k++) {
       const r = isVertical ? sr + k : sr;
       const c = isVertical ? sc : sc + k;
       if (hitMap[r][c] === "-") hitMap[r][c] = 1;
-      else if (typeof hitMap[r][c] === "number") hitMap[r][c]++;
+      else if (typeof hitMap[r][c] === "number") (hitMap[r][c] as number)++;
     }
   }
 
   for (const word of words) {
     if (word.orientation === "none" || word.startx == null) continue;
     const isVertical = word.orientation === "down";
-    const sr = word.starty - 1;
+    const sr = word.starty! - 1;
     const sc = word.startx - 1;
     let hasIntersection = false;
 
     for (let k = 0; k < word.answer.length; k++) {
       const r = isVertical ? sr + k : sr;
       const c = isVertical ? sc : sc + k;
-      if (hitMap[r][c] > 1) {
+      if ((hitMap[r][c] as number) > 1) {
         hasIntersection = true;
         break;
       }
     }
 
     if (!hasIntersection) {
-      // Remove from table
       for (let k = 0; k < word.answer.length; k++) {
         const r = isVertical ? sr + k : sr;
         const c = isVertical ? sc : sc + k;
@@ -472,14 +483,17 @@ function removeIsolatedWords(table, words) {
   }
 }
 
-function trimAndFinalize(table, words) {
+function trimAndFinalize(
+  table: Grid,
+  words: WordResult[]
+): LayoutResult {
   const rows = table.length;
   const cols = table[0].length;
 
-  let left = cols,
-    top = rows,
-    right = -1,
-    bottom = -1;
+  let left = cols;
+  let top = rows;
+  let right = -1;
+  let bottom = -1;
 
   for (let i = 0; i < rows; i++) {
     for (let j = 0; j < cols; j++) {
@@ -493,7 +507,7 @@ function trimAndFinalize(table, words) {
   }
 
   if (right === -1) {
-    return { table: [], result: words, rows: 0, cols: 0 };
+    return { table: [], result: words, rows: 0, cols: 0, table_string: "", unplaced: 0 };
   }
 
   const trimmedRows = bottom - top + 1;
@@ -509,12 +523,11 @@ function trimAndFinalize(table, words) {
   for (const w of words) {
     if (w.startx != null) {
       w.startx -= left;
-      w.starty -= top;
+      w.starty! -= top;
     }
   }
 
-  // Assign position numbers
-  const positions = {};
+  const positions: Record<string, number> = {};
   for (const w of words) {
     if (w.orientation !== "none" && w.startx != null) {
       const key = w.starty + "," + w.startx;
@@ -532,6 +545,8 @@ function trimAndFinalize(table, words) {
     result: words,
     rows: trimmedRows,
     cols: trimmedCols,
+    table_string: "",
+    unplaced: 0,
   };
 }
 
@@ -539,8 +554,8 @@ function trimAndFinalize(table, words) {
 // Utilities
 // ---------------------------------------------------------------------------
 
-function initTable(rows, cols) {
-  const table = [];
+function initTable(rows: number, cols: number): string[][] {
+  const table: string[][] = [];
   for (let i = 0; i < rows; i++) {
     table[i] = [];
     for (let j = 0; j < cols; j++) {
@@ -550,7 +565,7 @@ function initTable(rows, cols) {
   return table;
 }
 
-function placeWord(table, words, placement) {
+function placeWord(table: Grid, words: WordResult[], placement: Placement): void {
   const word = words[placement.wordIndex].answer;
   const isVertical = placement.orientation === "down";
 
@@ -565,7 +580,7 @@ function placeWord(table, words, placement) {
   words[placement.wordIndex].orientation = placement.orientation;
 }
 
-function weightedAverage(weights, values) {
+function weightedAverage(weights: number[], values: number[]): number {
   let sum = 0;
   for (let i = 0; i < weights.length; i++) {
     sum += weights[i] * values[i];
@@ -573,7 +588,7 @@ function weightedAverage(weights, values) {
   return Math.max(0, Math.min(1, sum));
 }
 
-function shuffle(arr) {
+function shuffle<T>(arr: T[]): T[] {
   for (let i = arr.length - 1; i > 0; i--) {
     const j = Math.floor(Math.random() * (i + 1));
     [arr[i], arr[j]] = [arr[j], arr[i]];
@@ -581,14 +596,6 @@ function shuffle(arr) {
   return arr;
 }
 
-function tableToString(table) {
+function tableToString(table: string[][]): string {
   return table.map((row) => row.join("")).join("\n");
-}
-
-// ---------------------------------------------------------------------------
-// Exports
-// ---------------------------------------------------------------------------
-
-if (typeof module !== "undefined") {
-  module.exports = { generateLayout };
 }

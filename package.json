@@ -1,15 +1,40 @@
 {
-  "name": "cwg",
+  "name": "crossword-generator-x",
   "version": "1.0.0",
-  "description": "",
-  "main": "index.js",
-  "scripts": {
-    "test": "echo \"Error: no test specified\" && exit 1"
+  "description": "Hybrid crossword layout generator combining greedy scored placement with recursive backtracking",
+  "main": "./dist/index.js",
+  "module": "./dist/index.mjs",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.mjs",
+      "require": "./dist/index.js"
+    }
   },
-  "keywords": [],
+  "files": [
+    "dist"
+  ],
+  "scripts": {
+    "build": "tsup src/index.ts --format esm,cjs --dts --clean",
+    "test": "node test.js",
+    "prepublishOnly": "npm run build"
+  },
+  "keywords": [
+    "crossword",
+    "generator",
+    "crossword-generator",
+    "crossword-layout",
+    "puzzle",
+    "word-puzzle",
+    "grid"
+  ],
   "author": "",
-  "license": "ISC",
-  "dependencies": {
-    "crossword-layout-generator": "^0.1.1"
+  "license": "MIT",
+  "devDependencies": {
+    "crossword-generator": "^1.0.1",
+    "crossword-layout-generator": "^0.1.1",
+    "tsup": "^8.5.1",
+    "typescript": "^5.9.3"
   }
 }
